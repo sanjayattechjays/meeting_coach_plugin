@@ -59,12 +59,15 @@ function useAssemblyAIRealtime() {
 	const mediaStreamRef = useRef<MediaStream | null>(null);
 	const systemStreamRef = useRef<MediaStream | null>(null);
 	const observerRef = useRef<MutationObserver | null>(null);
+	const micStateObserverRef = useRef<MutationObserver | null>(null);
 	const lastLevelLogRef = useRef<number>(0);
 	const [isRunning, setIsRunning] = useState(false);
 	const [partial, setPartial] = useState('');
 	const [finals, setFinals] = useState<string[]>([]);
 	const [segments, setSegments] = useState<TranscriptSegment[]>([]);
+	const [isMeetMicMuted, setIsMeetMicMuted] = useState<boolean | null>(null);
 	const turnCounterRef = useRef<number>(0);
+	const isMeetMicMutedRef = useRef<boolean | null>(null);
 
 	async function getStoredApiKey(): Promise<string | undefined> {
 		// Hardcoded API key for Meet STT
@@ -74,6 +77,71 @@ function useAssemblyAIRealtime() {
 	async function fetchRealtimeToken(apiKey: string): Promise<string> {
 		// Fallback: use API key directly as token if session token endpoint is unavailable.
 		return apiKey;
+	}
+
+	function detectMeetMicState(): boolean | null {
+		// Look for Google Meet microphone button elements
+		const micButton = document.querySelector('[data-is-muted="true"], [data-is-muted="false"]') as HTMLElement;
+		if (micButton) {
+			const isMuted = micButton.getAttribute('data-is-muted') === 'true';
+			console.log('[STT] Meet mic state detected:', isMuted ? 'MUTED' : 'UNMUTED');
+			return isMuted;
+		}
+
+		// Alternative: look for aria-label attributes
+		const micButtonByAria = document.querySelector('[aria-label*="Turn on microphone"], [aria-label*="Turn off microphone"], [aria-label*="Mute microphone"], [aria-label*="Unmute microphone"]') as HTMLElement;
+		if (micButtonByAria) {
+			const ariaLabel = micButtonByAria.getAttribute('aria-label') || '';
+			const isMuted = ariaLabel.includes('Turn on microphone') || ariaLabel.includes('Unmute microphone');
+			console.log('[STT] Meet mic state detected via aria-label:', isMuted ? 'MUTED' : 'UNMUTED');
+			return isMuted;
+		}
+
+		// Alternative: look for class names that indicate mute state
+		const micButtonByClass = document.querySelector('.VfPpkd-Bz112c-LgbsSe[data-is-muted], .U26fgb[data-is-muted]') as HTMLElement;
+		if (micButtonByClass) {
+			const isMuted = micButtonByClass.getAttribute('data-is-muted') === 'true';
+			console.log('[STT] Meet mic state detected via class selector:', isMuted ? 'MUTED' : 'UNMUTED');
+			return isMuted;
+		}
+
+		// Alternative: look for SVG icons that indicate mute state
+		const micIcon = document.querySelector('svg[data-icon-name="mic-off"], svg[data-icon-name="mic-on"]') as HTMLElement;
+		if (micIcon) {
+			const iconName = micIcon.getAttribute('data-icon-name');
+			const isMuted = iconName === 'mic-off';
+			console.log('[STT] Meet mic state detected via icon:', isMuted ? 'MUTED' : 'UNMUTED');
+			return isMuted;
+		}
+
+		console.log('[STT] Meet mic state not detected, assuming unmuted for safety');
+		return null; // null means we couldn't detect the state
+	}
+
+	function startMicStateMonitoring() {
+		// Initial detection
+		const initialState = detectMeetMicState();
+		setIsMeetMicMuted(initialState);
+		isMeetMicMutedRef.current = initialState;
+
+		// Monitor for changes in microphone button state
+		const observer = new MutationObserver(() => {
+			const currentState = detectMeetMicState();
+			if (currentState !== null && currentState !== isMeetMicMutedRef.current) {
+				isMeetMicMutedRef.current = currentState;
+				setIsMeetMicMuted(currentState);
+			}
+		});
+
+		observer.observe(document.body, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ['data-is-muted', 'aria-label', 'data-icon-name']
+		});
+
+		micStateObserverRef.current = observer;
+		console.log('[STT] Started monitoring Meet microphone state');
 	}
 
 	function cleanupAudio() {
@@ -97,6 +165,8 @@ function useAssemblyAIRealtime() {
 		systemStreamRef.current = null;
 		try { observerRef.current?.disconnect(); } catch {}
 		observerRef.current = null;
+		try { micStateObserverRef.current?.disconnect(); } catch {}
+		micStateObserverRef.current = null;
 	}
 
 	function cleanupSocket() {
@@ -161,20 +231,21 @@ function useAssemblyAIRealtime() {
 			systemGain.connect(merger, 0, 1);
 
 			// Helper to attach Google Meet media elements into the system mix
-			const attachMeetElements = () => {
+				const attachMeetElements = () => {
 				if (!audioContextRef.current) return;
 				const seen = new Set(elemSourcesRef.current.map(n => (n as any).__mv3_src_id));
 				const elements = Array.from(document.querySelectorAll('video, audio')) as (HTMLVideoElement | HTMLAudioElement)[];
 				let attached = 0;
 				elements.forEach((el, idx) => {
 					try {
-						const hasAudio = (el as any).captureStream ? true : (el.srcObject && (el.srcObject as MediaStream).getAudioTracks().length > 0);
-						if (!hasAudio) return;
-						const id = (el as any).__mv3_src_id || `elem-${idx}-${elements.length}`;
+							const stream: MediaStream | null = (el as any).srcObject || ((el as any).captureStream ? (el as any).captureStream() : null);
+							const hasAudio = !!(stream && stream.getAudioTracks().length > 0);
+							if (!hasAudio) return;
+							const id = (el as any).__mv3_src_id || `elem-${idx}-${elements.length}`;
 						if (seen.has(id)) return;
-						const node = audioContext.createMediaElementSource(el as HTMLMediaElement);
+							const node = stream ? audioContext.createMediaStreamSource(stream) : audioContext.createMediaElementSource(el as HTMLMediaElement);
 						(node as any).__mv3_src_id = id;
-						elemSourcesRef.current.push(node);
+							elemSourcesRef.current.push(node);
 						node.connect(systemGain);
 						attached++;
 					} catch {}
@@ -194,12 +265,21 @@ function useAssemblyAIRealtime() {
 			processorRef.current = processor;
 
 			processor.onaudioprocess = e => {
+
 				const inputBuffer = e.inputBuffer;
 				const numChannels = inputBuffer.numberOfChannels;
 				const ch0 = numChannels > 0 ? inputBuffer.getChannelData(0) : null;
 				const ch1 = numChannels > 1 ? inputBuffer.getChannelData(1) : null;
+				const micMuted = isMeetMicMutedRef.current === true;
+				// If muted, zero the mic channel but keep system/participants audio intact
+				if (micMuted && ch0) {
+					for (let i = 0; i < ch0.length; i++) ch0[i] = 0;
+				}
 				let mixed: Float32Array;
-				if (ch0 && ch1) {
+				if (micMuted && ch1) {
+					// While muted, forward only participants/system channel for transcription
+					mixed = ch1;
+				} else if (ch0 && ch1) {
 					mixed = new Float32Array(ch0.length);
 					for (let i = 0; i < ch0.length; i++) {
 						// simple average to avoid clipping
@@ -221,7 +301,8 @@ function useAssemblyAIRealtime() {
 						for (let i = 0; i < arr.length; i++) { const v = arr[i]; sum += v * v; }
 						return Math.sqrt(sum / arr.length);
 					};
-					console.log('[STT] Levels → mic:', rms(ch0).toFixed(3), 'system:', rms(ch1).toFixed(3));
+					const micStatus = (isMeetMicMutedRef.current as boolean | null) === true ? 'MUTED' : (isMeetMicMutedRef.current as boolean | null) === false ? 'UNMUTED' : 'UNKNOWN';
+					console.log('[STT] Levels → mic:', rms(ch0).toFixed(3), 'system:', rms(ch1).toFixed(3), 'Meet mic:', micStatus);
 					lastLevelLogRef.current = now;
 				}
 				if (mixed.length > 0) {
@@ -235,6 +316,10 @@ function useAssemblyAIRealtime() {
 			merger.connect(processor);
 			// Keep node chain alive; output remains silence
 			processor.connect(audioContext.destination);
+			
+			// Start monitoring Google Meet microphone state
+			startMicStateMonitoring();
+			
 			setIsRunning(true);
 		};
 
@@ -286,11 +371,11 @@ function useAssemblyAIRealtime() {
 		setIsRunning(false);
 	}
 
-	return { start, stop, isRunning, partial, finals, segments };
+	return { start, stop, isRunning, partial, finals, segments, isMeetMicMuted };
 }
 
 function Overlay() {
-	const { start, stop, isRunning, partial, finals, segments } = useAssemblyAIRealtime();
+	const { start, stop, isRunning, partial, finals, segments, isMeetMicMuted } = useAssemblyAIRealtime();
 	const [error, setError] = useState<string | null>(null);
     const [activeTab] = useState<'Transcript' | 'Summary' | 'Translation'>('Transcript');
     const dragRef = useRef<HTMLDivElement | null>(null);
@@ -386,8 +471,27 @@ function Overlay() {
 			</div>
 			<div className="stt-footer">
 				<span>Language: English</span>
-				<span>{isRunning ? 'Listening…' : 'Idle'}</span>
+				<span>
+					{isRunning ? (
+						isMeetMicMuted === true ? '🔇 Listening (Meet Mic Muted)' : 
+						isMeetMicMuted === false ? '🎤 Listening (Meet Mic Active)' : 
+						'🎤 Listening (Meet Mic Unknown)'
+					) : 'Idle'}
+				</span>
 			</div>
+			{isRunning && isMeetMicMuted === true && (
+				<div style={{ 
+					backgroundColor: '#ff4444', 
+					color: 'white', 
+					padding: '8px', 
+					marginTop: '8px', 
+					borderRadius: '4px',
+					fontSize: '12px',
+					textAlign: 'center'
+				}}>
+					🔒 Privacy Protected: Audio not captured while Meet mic is muted
+				</div>
+			)}
 		</div>
 	);
 }
