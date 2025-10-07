@@ -1,9 +1,41 @@
+/**
+ * ============================================
+ * GOOGLE MEET MULTICHANNEL SPEECH-TO-TEXT
+ * ============================================
+ * 
+ * This Chrome extension provides real-time speech-to-text transcription
+ * for Google Meet with separate channels for each participant.
+ * 
+ * ARCHITECTURE:
+ * 1. Detects all participants in the meeting
+ * 2. Creates a separate audio channel for each participant
+ * 3. Routes each person's audio to their own channel
+ * 4. Sends multi-channel audio to backend for transcription
+ * 5. Displays transcripts with speaker labels and colors
+ * 
+ * CHANNELS:
+ * - Channel 0: Your microphone ("You")
+ * - Channel 1+: Each participant gets their own channel
+ */
+
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
 const containerId = 'meet-stt-overlay-root';
 
+// ============================================
+// TYPES
+// ============================================
+
+type AssemblyAIV3Message = any;
+type TranscriptSegment = { id: string; text: string; speaker: string };
+
+// ============================================
+// UTILITY FUNCTIONS
+// ============================================
+
+/** Creates or returns the overlay container element */
 function ensureContainer(): HTMLElement {
 	let el = document.getElementById(containerId);
 	if (!el) {
@@ -18,9 +50,7 @@ function ensureContainer(): HTMLElement {
 	return el;
 }
 
-type AssemblyAIV3Message = any;
-type TranscriptSegment = { id: string; text: string; speaker: string };
-
+/** Downsamples audio from any sample rate to 16kHz (required by AssemblyAI) */
 function downsampleTo16kHz(input: Float32Array, inputSampleRate: number): Int16Array {
 	if (inputSampleRate === 16000) {
 		const int16 = new Int16Array(input.length);
@@ -47,7 +77,12 @@ function downsampleTo16kHz(input: Float32Array, inputSampleRate: number): Int16A
 	return result;
 }
 
+// ============================================
+// MAIN HOOK - AUDIO & TRANSCRIPTION LOGIC
+// ============================================
+
 function useAssemblyAIRealtime() {
+	// Audio references
 	const wsRef = useRef<WebSocket | null>(null);
 	const audioContextRef = useRef<AudioContext | null>(null);
 	const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -55,12 +90,15 @@ function useAssemblyAIRealtime() {
 	const sysSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
 	const mergerRef = useRef<ChannelMergerNode | null>(null);
 	const systemGainRef = useRef<GainNode | null>(null);
-	const elemSourcesRef = useRef<MediaElementAudioSourceNode[]>([]);
+	const elemSourcesRef = useRef<Array<{ node: MediaElementAudioSourceNode; id: string; label: string; channelIndex: number }>>([]);
 	const mediaStreamRef = useRef<MediaStream | null>(null);
 	const systemStreamRef = useRef<MediaStream | null>(null);
+	const participantCountRef = useRef<number>(0);
 	const observerRef = useRef<MutationObserver | null>(null);
 	const micStateObserverRef = useRef<MutationObserver | null>(null);
 	const lastLevelLogRef = useRef<number>(0);
+	
+	// State
 	const [isRunning, setIsRunning] = useState(false);
 	const [partial, setPartial] = useState('');
 	const [finals, setFinals] = useState<string[]>([]);
@@ -69,62 +107,64 @@ function useAssemblyAIRealtime() {
 	const turnCounterRef = useRef<number>(0);
 	const isMeetMicMutedRef = useRef<boolean | null>(null);
 
+	// ============================================
+	// AUTHENTICATION
+	// ============================================
+
 	async function getStoredApiKey(): Promise<string | undefined> {
-		// Hardcoded API key for Meet STT
 		return 'd7ea7aae316a4457af607a7a5000ca87';
 	}
 
 	async function fetchRealtimeToken(apiKey: string): Promise<string> {
-		// Fallback: use API key directly as token if session token endpoint is unavailable.
 		return apiKey;
 	}
 
+	// ============================================
+	// GOOGLE MEET MIC STATE DETECTION
+	// ============================================
+
+	/** Detects if the Google Meet microphone is muted */
 	function detectMeetMicState(): boolean | null {
-		// Look for Google Meet microphone button elements
 		const micButton = document.querySelector('[data-is-muted="true"], [data-is-muted="false"]') as HTMLElement;
 		if (micButton) {
 			const isMuted = micButton.getAttribute('data-is-muted') === 'true';
-			console.log('[STT] Meet mic state detected:', isMuted ? 'MUTED' : 'UNMUTED');
+			console.log('[STT] Meet mic state:', isMuted ? 'MUTED' : 'UNMUTED');
 			return isMuted;
 		}
 
-		// Alternative: look for aria-label attributes
 		const micButtonByAria = document.querySelector('[aria-label*="Turn on microphone"], [aria-label*="Turn off microphone"], [aria-label*="Mute microphone"], [aria-label*="Unmute microphone"]') as HTMLElement;
 		if (micButtonByAria) {
 			const ariaLabel = micButtonByAria.getAttribute('aria-label') || '';
 			const isMuted = ariaLabel.includes('Turn on microphone') || ariaLabel.includes('Unmute microphone');
-			console.log('[STT] Meet mic state detected via aria-label:', isMuted ? 'MUTED' : 'UNMUTED');
+			console.log('[STT] Meet mic state via aria:', isMuted ? 'MUTED' : 'UNMUTED');
 			return isMuted;
 		}
 
-		// Alternative: look for class names that indicate mute state
 		const micButtonByClass = document.querySelector('.VfPpkd-Bz112c-LgbsSe[data-is-muted], .U26fgb[data-is-muted]') as HTMLElement;
 		if (micButtonByClass) {
 			const isMuted = micButtonByClass.getAttribute('data-is-muted') === 'true';
-			console.log('[STT] Meet mic state detected via class selector:', isMuted ? 'MUTED' : 'UNMUTED');
+			console.log('[STT] Meet mic state via class:', isMuted ? 'MUTED' : 'UNMUTED');
 			return isMuted;
 		}
 
-		// Alternative: look for SVG icons that indicate mute state
 		const micIcon = document.querySelector('svg[data-icon-name="mic-off"], svg[data-icon-name="mic-on"]') as HTMLElement;
 		if (micIcon) {
 			const iconName = micIcon.getAttribute('data-icon-name');
 			const isMuted = iconName === 'mic-off';
-			console.log('[STT] Meet mic state detected via icon:', isMuted ? 'MUTED' : 'UNMUTED');
+			console.log('[STT] Meet mic state via icon:', isMuted ? 'MUTED' : 'UNMUTED');
 			return isMuted;
 		}
 
-		console.log('[STT] Meet mic state not detected, assuming unmuted for safety');
-		return null; // null means we couldn't detect the state
+		console.log('[STT] Meet mic state not detected');
+		return null;
 	}
 
+	/** Monitors Google Meet microphone state changes */
 	function startMicStateMonitoring() {
-		// Initial detection
 		const initialState = detectMeetMicState();
 		setIsMeetMicMuted(initialState);
 		isMeetMicMutedRef.current = initialState;
 
-		// Monitor for changes in microphone button state
 		const observer = new MutationObserver(() => {
 			const currentState = detectMeetMicState();
 			if (currentState !== null && currentState !== isMeetMicMutedRef.current) {
@@ -144,13 +184,67 @@ function useAssemblyAIRealtime() {
 		console.log('[STT] Started monitoring Meet microphone state');
 	}
 
+	// ============================================
+	// PARTICIPANT DETECTION
+	// ============================================
+
+	/** Detects all participants with audio in the meeting */
+	function detectParticipants(): Array<{ id: string; label: string; element: HTMLMediaElement }> {
+		const participants: Array<{ id: string; label: string; element: HTMLMediaElement }> = [];
+		const elements = Array.from(document.querySelectorAll('video, audio')) as (HTMLVideoElement | HTMLAudioElement)[];
+		
+		elements.forEach((el, idx) => {
+			try {
+				const stream: MediaStream | null = (el as any).srcObject || ((el as any).captureStream ? (el as any).captureStream() : null);
+				const hasAudio = !!(stream && stream.getAudioTracks().length > 0);
+				if (!hasAudio) return;
+				
+				// Try to extract participant name from DOM
+				let participantName = `Participant ${idx + 1}`;
+				
+				const parent = el.closest('[data-participant-id], [data-requested-participant-id], [aria-label]');
+				if (parent) {
+					const ariaLabel = parent.getAttribute('aria-label');
+					if (ariaLabel && ariaLabel.trim()) {
+						participantName = ariaLabel.split(',')[0].trim() || participantName;
+					}
+				}
+				
+				if (participantName.startsWith('Participant')) {
+					const parentDiv = el.closest('div[data-participant-id], div[data-requested-participant-id]');
+					if (parentDiv) {
+						const nameElement = parentDiv.querySelector('[data-self-name], [aria-label]');
+						if (nameElement) {
+							const name = nameElement.textContent?.trim() || nameElement.getAttribute('aria-label');
+							if (name && name.length > 0 && name.length < 50) {
+								participantName = name;
+							}
+						}
+					}
+				}
+				
+				const id = `participant-${idx}-${Date.now()}`;
+				participants.push({ id, label: participantName, element: el });
+				console.log('[STT] Detected participant:', participantName, 'at index', idx);
+			} catch (err) {
+				console.warn('[STT] Error detecting participant:', err);
+			}
+		});
+		
+		return participants;
+	}
+
+	// ============================================
+	// CLEANUP FUNCTIONS
+	// ============================================
+
 	function cleanupAudio() {
 		try { processorRef.current?.disconnect(); } catch {}
 		try { sourceRef.current?.disconnect(); } catch {}
 		try { sysSourceRef.current?.disconnect(); } catch {}
 		try { mergerRef.current?.disconnect(); } catch {}
 		try { systemGainRef.current?.disconnect(); } catch {}
-		try { elemSourcesRef.current.forEach(n => n.disconnect()); } catch {}
+		try { elemSourcesRef.current.forEach(item => item.node.disconnect()); } catch {}
 		try { audioContextRef.current?.close(); } catch {}
 		try { mediaStreamRef.current?.getTracks().forEach(t => t.stop()); } catch {}
 		try { systemStreamRef.current?.getTracks().forEach(t => t.stop()); } catch {}
@@ -163,6 +257,7 @@ function useAssemblyAIRealtime() {
 		audioContextRef.current = null;
 		mediaStreamRef.current = null;
 		systemStreamRef.current = null;
+		participantCountRef.current = 0;
 		try { observerRef.current?.disconnect(); } catch {}
 		observerRef.current = null;
 		try { micStateObserverRef.current?.disconnect(); } catch {}
@@ -174,86 +269,134 @@ function useAssemblyAIRealtime() {
 		wsRef.current = null;
 	}
 
+	// ============================================
+	// START TRANSCRIPTION
+	// ============================================
+
 	async function start() {
 		if (isRunning) return;
 		const apiKey = await getStoredApiKey();
 		if (!apiKey) throw new Error('API key not available');
 		const token = await fetchRealtimeToken(apiKey);
-		// Connect to local backend relay instead of AssemblyAI directly
-		// Backend expects snake_case query params
+		
+		// Step 1: Detect all participants in the meeting
+		const participants = detectParticipants();
+		const channelCount = 1 + participants.length; // mic + each participant
+		participantCountRef.current = participants.length;
+		
+		// Step 2: Build WebSocket parameters with speaker labels
 		const params = new URLSearchParams({
 			sample_rate: String(16000),
+			channels: String(channelCount),
 			format_turns: String(true),
+			speaker_0: 'You', // Your microphone
 			end_of_turn_confidence_threshold: String(0.7),
 			min_end_of_turn_silence_when_confident: String(160),
 			max_turn_silence: String(2400),
 			token
 		});
+		
+		// Add label for each participant
+		participants.forEach((participant, idx) => {
+			params.append(`speaker_${idx + 1}`, participant.label);
+		});
+		
 		const url = `ws://localhost:8080/ws/stream?${params.toString()}`;
-		console.log('[STT] Connecting WS →', url);
+		console.log(`[STT] Connecting with ${channelCount} channels:`, participants.map(p => p.label));
 		const ws = new WebSocket(url);
 		wsRef.current = ws;
 
+		// Step 3: Setup audio routing when connection opens
 		ws.onopen = async () => {
+			// Get user microphone
 			const media = await navigator.mediaDevices.getUserMedia({ audio: true });
 			mediaStreamRef.current = media;
-			console.log('[STT] Mic stream acquired:', media.getAudioTracks().map(t => ({ id: t.id, label: (t as any).label })));
-			let systemStream: MediaStream | null = null;
-			try {
-				// Prompt user to share system audio (tab/system). Video not required.
-				systemStream = await (navigator.mediaDevices as any).getDisplayMedia({ audio: true, video: false });
-				systemStreamRef.current = systemStream;
-				console.log('[STT] System stream acquired:', systemStream.getAudioTracks().map(t => ({ id: t.id, label: (t as any).label })));
-			} catch {}
-			if (!systemStream) console.warn('[STT] System audio not available (user cancelled or not supported).');
+			console.log('[STT] Mic acquired');
 
 			const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
 			audioContextRef.current = audioContext;
-
 			const micSource = audioContext.createMediaStreamSource(media);
 			sourceRef.current = micSource;
 
-			let sysSource: MediaStreamAudioSourceNode | null = null;
-			if (systemStream) {
-				sysSource = audioContext.createMediaStreamSource(systemStream);
-				sysSourceRef.current = sysSource;
-			}
+			// Re-detect participants for audio routing
+			const currentParticipants = detectParticipants();
+			const totalChannels = 1 + currentParticipants.length;
+			console.log(`[STT] Setting up ${totalChannels} channels`);
 
-			// Merge mic (ch0) and system audio (ch1) into a 2-channel input
-			const merger = audioContext.createChannelMerger(2);
+			// Create channel merger (combines multiple mono sources into multi-channel output)
+			const merger = audioContext.createChannelMerger(totalChannels);
 			mergerRef.current = merger;
+			
+			// Connect microphone to channel 0
 			micSource.connect(merger, 0, 0);
-			// Create a system mix bus to sum multiple sources (display media + Meet elements)
-			const systemGain = audioContext.createGain();
-			systemGain.gain.value = 1.0;
-			systemGainRef.current = systemGain;
-			if (sysSource) sysSource.connect(systemGain);
-			systemGain.connect(merger, 0, 1);
+			
+			// Connect each participant to their own channel (1, 2, 3, ...)
+			currentParticipants.forEach((participant, idx) => {
+				try {
+					const stream: MediaStream | null = (participant.element as any).srcObject || 
+						((participant.element as any).captureStream ? (participant.element as any).captureStream() : null);
+					
+					if (stream) {
+						const node = audioContext.createMediaStreamSource(stream);
+						const channelIndex = idx + 1;
+						node.connect(merger, 0, channelIndex);
+						
+						elemSourcesRef.current.push({
+							node,
+							id: participant.id,
+							label: participant.label,
+							channelIndex
+						});
+						
+						console.log(`[STT] Connected ${participant.label} to channel ${channelIndex}`);
+					} else {
+						const node = audioContext.createMediaElementSource(participant.element as HTMLMediaElement);
+						const channelIndex = idx + 1;
+						node.connect(merger, 0, channelIndex);
+						
+						elemSourcesRef.current.push({
+							node,
+							id: participant.id,
+							label: participant.label,
+							channelIndex
+						});
+						
+						console.log(`[STT] Connected ${participant.label} to channel ${channelIndex}`);
+					}
+				} catch (err) {
+					console.error(`[STT] Failed to connect participant ${participant.label}:`, err);
+				}
+			});
 
-			// Helper to attach Google Meet media elements into the system mix
-				const attachMeetElements = () => {
-				if (!audioContextRef.current) return;
-				const seen = new Set(elemSourcesRef.current.map(n => (n as any).__mv3_src_id));
+			// Monitor for new participants joining
+			const attachMeetElements = () => {
+				if (!audioContextRef.current || !mergerRef.current) return;
+				const seen = new Set(elemSourcesRef.current.map(item => item.id));
 				const elements = Array.from(document.querySelectorAll('video, audio')) as (HTMLVideoElement | HTMLAudioElement)[];
-				let attached = 0;
+				
 				elements.forEach((el, idx) => {
 					try {
-							const stream: MediaStream | null = (el as any).srcObject || ((el as any).captureStream ? (el as any).captureStream() : null);
-							const hasAudio = !!(stream && stream.getAudioTracks().length > 0);
-							if (!hasAudio) return;
-							const id = (el as any).__mv3_src_id || `elem-${idx}-${elements.length}`;
+						const stream: MediaStream | null = (el as any).srcObject || ((el as any).captureStream ? (el as any).captureStream() : null);
+						const hasAudio = !!(stream && stream.getAudioTracks().length > 0);
+						if (!hasAudio) return;
+						
+						const id = `dynamic-${idx}-${Date.now()}`;
 						if (seen.has(id)) return;
-							const node = stream ? audioContext.createMediaStreamSource(stream) : audioContext.createMediaElementSource(el as HTMLMediaElement);
-						(node as any).__mv3_src_id = id;
-							elemSourcesRef.current.push(node);
-						node.connect(systemGain);
-						attached++;
+						
+						let participantName = `Participant ${elemSourcesRef.current.length + 1}`;
+						const parent = el.closest('[aria-label]');
+						if (parent) {
+							const ariaLabel = parent.getAttribute('aria-label');
+							if (ariaLabel && ariaLabel.trim()) {
+								participantName = ariaLabel.split(',')[0].trim() || participantName;
+							}
+						}
+						
+						console.warn(`[STT] New participant detected: ${participantName}. Restart to include in separate channel.`);
 					} catch {}
 				});
-				if (attached > 0) console.log('[STT] Attached Meet media elements:', attached);
 			};
 
-			// Initial attach and observe DOM for new media elements (participants joining)
 			attachMeetElements();
 			try {
 				const obs = new MutationObserver(() => attachMeetElements());
@@ -261,107 +404,159 @@ function useAssemblyAIRealtime() {
 				obs.observe(document.body, { childList: true, subtree: true });
 			} catch {}
 
-			const processor = audioContext.createScriptProcessor(4096, 2, 1);
+			// Audio processor - processes all channels and sends to backend
+			const processor = audioContext.createScriptProcessor(4096, totalChannels, 1);
 			processorRef.current = processor;
 
 			processor.onaudioprocess = e => {
-
 				const inputBuffer = e.inputBuffer;
 				const numChannels = inputBuffer.numberOfChannels;
-				const ch0 = numChannels > 0 ? inputBuffer.getChannelData(0) : null;
-				const ch1 = numChannels > 1 ? inputBuffer.getChannelData(1) : null;
+				if (numChannels < 1) return;
+				
 				const micMuted = isMeetMicMutedRef.current === true;
-				// If muted, zero the mic channel but keep system/participants audio intact
-				if (micMuted && ch0) {
-					for (let i = 0; i < ch0.length; i++) ch0[i] = 0;
-				}
-				let mixed: Float32Array;
-				if (micMuted && ch1) {
-					// While muted, forward only participants/system channel for transcription
-					mixed = ch1;
-				} else if (ch0 && ch1) {
-					mixed = new Float32Array(ch0.length);
-					for (let i = 0; i < ch0.length; i++) {
-						// simple average to avoid clipping
-						mixed[i] = (ch0[i] + ch1[i]) * 0.5;
+				
+				// Extract and process each channel
+				const channels: Float32Array[] = [];
+				for (let i = 0; i < numChannels; i++) {
+					const channelData = inputBuffer.getChannelData(i);
+					const processedChannel = new Float32Array(channelData.length);
+					
+					// Privacy: Zero out mic channel when Meet mic is muted
+					if (i === 0 && micMuted) {
+						processedChannel.fill(0);
+					} else {
+						processedChannel.set(channelData);
 					}
-				} else if (ch0) {
-					mixed = ch0;
-				} else if (ch1) {
-					mixed = ch1;
-				} else {
-					mixed = new Float32Array(0);
+					
+					channels.push(processedChannel);
 				}
-				// Level meters (log every ~2s)
+				
+				// Log audio levels every 2 seconds
 				const now = Date.now();
 				if (now - (lastLevelLogRef.current || 0) > 2000) {
-					const rms = (arr: Float32Array | null) => {
+					const rms = (arr: Float32Array) => {
 						if (!arr || arr.length === 0) return 0;
 						let sum = 0;
 						for (let i = 0; i < arr.length; i++) { const v = arr[i]; sum += v * v; }
 						return Math.sqrt(sum / arr.length);
 					};
-					const micStatus = (isMeetMicMutedRef.current as boolean | null) === true ? 'MUTED' : (isMeetMicMutedRef.current as boolean | null) === false ? 'UNMUTED' : 'UNKNOWN';
-					console.log('[STT] Levels → mic:', rms(ch0).toFixed(3), 'system:', rms(ch1).toFixed(3), 'Meet mic:', micStatus);
+					
+					const micStatus = micMuted ? 'MUTED' : 'UNMUTED';
+					const levelStr = channels.map((ch, idx) => {
+						const label = idx === 0 ? 'You' : (elemSourcesRef.current[idx - 1]?.label || `Ch${idx}`);
+						return `${label}:${rms(ch).toFixed(3)}`;
+					}).join(' | ');
+					
+					console.log(`[STT] Levels → ${levelStr} | Mic: ${micStatus}`);
 					lastLevelLogRef.current = now;
 				}
-				if (mixed.length > 0) {
-					const pcm16 = downsampleTo16kHz(mixed, audioContext.sampleRate);
-					if (ws.readyState === WebSocket.OPEN) {
-						ws.send(pcm16.buffer);
+				
+				// Downsample each channel to 16kHz
+				const downsampledChannels = channels.map(ch => downsampleTo16kHz(ch, audioContext.sampleRate));
+				
+				// Interleave channels: Ch0[0], Ch1[0], Ch2[0], Ch0[1], Ch1[1], Ch2[1], ...
+				const samplesPerChannel = downsampledChannels[0].length;
+				const interleavedData = new Int16Array(samplesPerChannel * numChannels);
+				
+				for (let sample = 0; sample < samplesPerChannel; sample++) {
+					for (let ch = 0; ch < numChannels; ch++) {
+						interleavedData[sample * numChannels + ch] = downsampledChannels[ch][sample];
 					}
+				}
+				
+				// Send to backend
+				if (ws.readyState === WebSocket.OPEN) {
+					ws.send(interleavedData.buffer);
 				}
 			};
 
 			merger.connect(processor);
-			// Keep node chain alive; output remains silence
 			processor.connect(audioContext.destination);
 			
-			// Start monitoring Google Meet microphone state
 			startMicStateMonitoring();
-			
 			setIsRunning(true);
 		};
 
+		// Handle transcription messages from backend
 		ws.onmessage = event => {
 			try {
 				const msg: AssemblyAIV3Message = JSON.parse(event.data);
+				// console.log('[STT] Message:', msg);
 				const type = msg?.type;
-				if (type === 'Begin') {
-					// session started
+				
+				if (type === 'SessionBegins') {
+					console.log('[STT] Session started:', msg.session_id);
 					return;
 				}
+				
+				if (type === 'PartialTranscript') {
+					if (msg.text) {
+						const speaker = msg.speaker || `Channel ${msg.channel ?? 0}`;
+						setPartial(`[${speaker}] ${msg.text}`);
+					}
+					return;
+				}
+				
 				if (type === 'Turn') {
 					const transcript = msg.transcript || '';
 					const formatted = msg.turn_is_formatted;
 					if (formatted) {
-						const providedSpeaker: string | undefined = msg.speaker || msg.user || msg.speaker_label;
+						const speaker = msg.speaker || `Channel ${msg.channel ?? 0}`;
 						const idx = turnCounterRef.current++;
-						const speaker = providedSpeaker ?? `Speaker ${idx % 2 === 0 ? 1 : 2}`;
-						setSegments(prev => [...prev, { id: String(msg.turn_id ?? `${Date.now()}-${idx}`), text: transcript, speaker }]);
+						setSegments(prev => [...prev, { 
+							id: String(msg.turn_id ?? `${Date.now()}-${idx}`), 
+							text: transcript, 
+							speaker,
+						}]);
 						setFinals(prev => [...prev, transcript]);
 						setPartial('');
 					} else {
-						setPartial(transcript);
+						const speaker = msg.speaker || `Channel ${msg.channel ?? 0}`;
+						setPartial(`[${speaker}] ${transcript}`);
 					}
 					return;
 				}
-				if (type === 'Termination') {
+				
+				if (type === 'FinalTranscript') {
+					if (msg.text) {
+						const speaker = msg.speaker || `Channel ${msg.channel ?? 0}`;
+						const idx = turnCounterRef.current++;
+						setSegments(prev => [...prev, { 
+							id: String(`${Date.now()}-${idx}`), 
+							text: msg.text, 
+							speaker,
+						}]);
+						setFinals(prev => [...prev, msg.text]);
+						setPartial('');
+					}
+					return;
+				}
+				
+				if (type === 'SessionTerminated' || type === 'Termination') {
+					console.log('[STT] Session terminated');
 					setPartial('');
 					return;
 				}
-			} catch {}
+				
+				if (type === 'Error') {
+					console.error('[STT] Error from backend:', msg.error);
+					return;
+				}
+			} catch (err) {
+				console.error('[STT] Error parsing message:', err);
+			}
 		};
 
-		ws.onerror = () => {
-			stop();
-		};
-
+		ws.onerror = () => stop();
 		ws.onclose = () => {
 			setIsRunning(false);
 			cleanupAudio();
 		};
 	}
+
+	// ============================================
+	// STOP TRANSCRIPTION
+	// ============================================
 
 	function stop() {
 		if (!isRunning) return;
@@ -371,16 +566,21 @@ function useAssemblyAIRealtime() {
 		setIsRunning(false);
 	}
 
-	return { start, stop, isRunning, partial, finals, segments, isMeetMicMuted };
+	return { start, stop, isRunning, partial, finals, segments, isMeetMicMuted, participantCount: participantCountRef.current };
 }
 
+// ============================================
+// UI OVERLAY COMPONENT
+// ============================================
+
 function Overlay() {
-	const { start, stop, isRunning, partial, finals, segments, isMeetMicMuted } = useAssemblyAIRealtime();
+	const { start, stop, isRunning, partial, finals, segments, isMeetMicMuted, participantCount } = useAssemblyAIRealtime();
 	const [error, setError] = useState<string | null>(null);
     const [activeTab] = useState<'Transcript' | 'Summary' | 'Translation'>('Transcript');
     const dragRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = useRef<HTMLDivElement | null>(null);
 
+	// Make overlay draggable
     useEffect(() => {
         const el = document.getElementById(containerId);
         if (!el) return;
@@ -412,12 +612,14 @@ function Overlay() {
         };
     }, []);
 
+	// Auto-scroll to bottom
     useEffect(() => {
         const el = scrollRef.current;
         if (!el) return;
         el.scrollTop = el.scrollHeight;
     }, [segments, partial]);
 
+	// Listen for messages from extension
 	useEffect(() => {
 		const onMessage = (msg: any) => {
 			if (msg?.type === 'MEET_STT_START') {
@@ -443,61 +645,86 @@ function Overlay() {
 
 	return (
 		<div className="mv3-widget" style={{ maxWidth: 520 }}>
+			{/* Header with title and controls */}
 			<div className="stt-header">
-				<div className="stt-title stt-drag-handle" ref={dragRef}>Meet STT</div>
+				<div className="stt-title stt-drag-handle" ref={dragRef}>
+					🎙️ Meet STT <span className="stt-multichannel-badge">Multichannel</span>
+				</div>
 				<div className="stt-controls">
 					<button className="stt-btn primary" onClick={() => { setError(null); start().catch(e => setError(String(e?.message || e))); }} disabled={isRunning}>Start</button>
 					<button className="stt-btn" onClick={() => stop()} disabled={!isRunning}>Stop</button>
 				</div>
 			</div>
+
+			{/* Tab navigation */}
 			<div className="stt-tabs">
 				<div className={`stt-tab ${activeTab === 'Transcript' ? 'active' : ''}`}>Transcript</div>
 				<div className="stt-tab">Summary</div>
 				<div className="stt-tab">Translation</div>
 			</div>
-			{error && <div style={{ color: 'crimson', marginTop: 8 }}>{error}</div>}
+
+			{/* Error display */}
+			{error && <div className="stt-error">{error}</div>}
+
+			{/* Transcript display */}
 			<div className="stt-scroll" ref={scrollRef}>
 				{segments.length === 0 && !partial && (
-					<div className="stt-line" style={{ opacity: 0.6, fontStyle: 'italic' }}>
-						Start speaking to see live transcription...
+					<div className="stt-empty-state">
+						<div>🎤 Multichannel streaming ready</div>
+						<div style={{ fontSize: '11px', marginTop: '4px', opacity: 0.7 }}>
+							Each participant gets their own channel
+						</div>
 					</div>
 				)}
-				{segments.map((seg, i) => (
-					<div className="stt-line" key={i}>
-						<span className="stt-badge">{seg.speaker}</span> {seg.text}
-					</div>
-				))}
-				{partial && <div className="stt-line stt-partial">🎤 {partial}</div>}
+				{segments.map((seg, i) => {
+					const isYou = seg.speaker === 'You';
+					// Assign color based on speaker name hash for consistency
+					const speakerHash = seg.speaker.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+					const colorIndex = speakerHash % 8;
+					return (
+						<div className={`stt-line ${isYou ? 'stt-speaker-you' : 'stt-speaker-other'} stt-speaker-color-${colorIndex}`} key={i}>
+							<span className={`stt-badge ${isYou ? 'badge-you' : 'badge-other'} badge-color-${colorIndex}`}>{seg.speaker}</span>
+							<span className="stt-text">{seg.text}</span>
+						</div>
+					);
+				})}
+				{partial && <div className="stt-line stt-partial">✨ {partial}</div>}
 			</div>
+
+			{/* Footer with status */}
 			<div className="stt-footer">
-				<span>Language: English</span>
+				<span style={{ fontSize: '11px', maxWidth: '70%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+					{isRunning ? (
+						<>
+							<span style={{ opacity: 0.7 }}>Channels:</span> You{participantCount > 0 ? ` + ${participantCount} participant${participantCount > 1 ? 's' : ''}` : ''}
+						</>
+					) : (
+						'Ready to start'
+					)}
+				</span>
 				<span>
 					{isRunning ? (
-						isMeetMicMuted === true ? '🔇 Listening (Meet Mic Muted)' : 
-						isMeetMicMuted === false ? '🎤 Listening (Meet Mic Active)' : 
-						'🎤 Listening (Meet Mic Unknown)'
+						isMeetMicMuted === true ? '🔇 Mic Muted' : 
+						isMeetMicMuted === false ? '🎤 Active' : 
+						'🎤 Listening'
 					) : 'Idle'}
 				</span>
 			</div>
+
+			{/* Privacy notice when muted */}
 			{isRunning && isMeetMicMuted === true && (
-				<div style={{ 
-					backgroundColor: '#ff4444', 
-					color: 'white', 
-					padding: '8px', 
-					marginTop: '8px', 
-					borderRadius: '4px',
-					fontSize: '12px',
-					textAlign: 'center'
-				}}>
-					🔒 Privacy Protected: Audio not captured while Meet mic is muted
+				<div className="stt-privacy-notice">
+					🔒 Privacy Protected: Your audio not captured while Meet mic is muted
 				</div>
 			)}
 		</div>
 	);
 }
 
+// ============================================
+// INITIALIZE
+// ============================================
+
 const mount = ensureContainer();
 const root = createRoot(mount);
 root.render(<Overlay />);
-
-
