@@ -577,8 +577,26 @@ function Overlay() {
 	const { start, stop, isRunning, partial, finals, segments, isMeetMicMuted, participantCount } = useAssemblyAIRealtime();
 	const [error, setError] = useState<string | null>(null);
     const [activeTab] = useState<'Transcript' | 'Summary' | 'Translation'>('Transcript');
+    const [theme, setTheme] = useState<'light' | 'dark'>('light');
     const dragRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = useRef<HTMLDivElement | null>(null);
+
+	// Load theme from localStorage on mount
+	useEffect(() => {
+		const savedTheme = localStorage.getItem('meet-stt-theme') as 'light' | 'dark' | null;
+		if (savedTheme) {
+			setTheme(savedTheme);
+		}
+	}, []);
+
+	// Save theme to localStorage when it changes
+	useEffect(() => {
+		localStorage.setItem('meet-stt-theme', theme);
+	}, [theme]);
+
+	const toggleTheme = () => {
+		setTheme(prev => prev === 'light' ? 'dark' : 'light');
+	};
 
 	// Make overlay draggable
     useEffect(() => {
@@ -644,15 +662,44 @@ function Overlay() {
 	}, [start, stop, isRunning]);
 
 	return (
-		<div className="mv3-widget" style={{ maxWidth: 520 }}>
+		<div className={`mv3-widget ${theme === 'dark' ? 'theme-dark' : ''}`} style={{ maxWidth: 520 }}>
 			{/* Header with title and controls */}
 			<div className="stt-header">
-				<div className="stt-title stt-drag-handle" ref={dragRef}>
-					🎙️ Meet STT <span className="stt-multichannel-badge">Multichannel</span>
+				<div className="stt-title">
+					<span className="stt-drag-indicator stt-drag-handle" ref={dragRef} title="Drag to move">⋮⋮</span>
+					<span className="stt-feature-badge">Live Transcript</span>
 				</div>
 				<div className="stt-controls">
-					<button className="stt-btn primary" onClick={() => { setError(null); start().catch(e => setError(String(e?.message || e))); }} disabled={isRunning}>Start</button>
-					<button className="stt-btn" onClick={() => stop()} disabled={!isRunning}>Stop</button>
+					<button 
+						className="stt-theme-toggle" 
+						onClick={toggleTheme}
+						title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+					>
+						{theme === 'light' ? '🌙' : '☀️'}
+					</button>
+					<button 
+						className="stt-play-btn primary" 
+						onClick={() => { 
+							if (isRunning) {
+								stop();
+							} else {
+								setError(null); 
+								start().catch(e => setError(String(e?.message || e)));
+							}
+						}}
+						title={isRunning ? "Stop transcription" : "Start transcription"}
+					>
+						{isRunning ? (
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+								<rect x="6" y="6" width="4" height="12" rx="1"/>
+								<rect x="14" y="6" width="4" height="12" rx="1"/>
+							</svg>
+						) : (
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+								<polygon points="5,3 19,12 5,21"/>
+							</svg>
+						)}
+					</button>
 				</div>
 			</div>
 
@@ -670,9 +717,9 @@ function Overlay() {
 			<div className="stt-scroll" ref={scrollRef}>
 				{segments.length === 0 && !partial && (
 					<div className="stt-empty-state">
-						<div>🎤 Multichannel streaming ready</div>
+						<div>🎤 Ready to transcribe</div>
 						<div style={{ fontSize: '11px', marginTop: '4px', opacity: 0.7 }}>
-							Each participant gets their own channel
+							Click the play button to start live transcription
 						</div>
 					</div>
 				)}
