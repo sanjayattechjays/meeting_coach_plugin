@@ -20,6 +20,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Play, Square } from 'lucide-react';
 import './style.css';
 
 const containerId = 'meet-stt-overlay-root';
@@ -690,14 +691,31 @@ function Overlay() {
 						title={isRunning ? "Stop transcription" : "Start transcription"}
 					>
 						{isRunning ? (
-							<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-								<rect x="6" y="6" width="4" height="12" rx="1"/>
-								<rect x="14" y="6" width="4" height="12" rx="1"/>
-							</svg>
+							<div style={{ 
+								width: '32px', 
+								height: '32px', 
+								borderRadius: '50%', 
+								backgroundColor: 'var(--stt-stop-color)', 
+								display: 'flex', 
+								alignItems: 'center', 
+								justifyContent: 'center',
+								boxShadow: '0 2px 8px rgba(0,0,0,0.15)'
+							}}>
+								<Square size={16} color="white" strokeWidth={2} />
+							</div>
 						) : (
-							<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-								<polygon points="5,3 19,12 5,21"/>
-							</svg>
+							<div style={{ 
+								width: '32px', 
+								height: '32px', 
+								borderRadius: '50%', 
+								backgroundColor: 'var(--stt-accent)', 
+								display: 'flex', 
+								alignItems: 'center', 
+								justifyContent: 'center',
+								boxShadow: '0 2px 8px rgba(0,0,0,0.15)'
+							}}>
+								<Play size={16} color="white" strokeWidth={2} />
+							</div>
 						)}
 					</button>
 				</div>

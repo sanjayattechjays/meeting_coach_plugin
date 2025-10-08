@@ -25,6 +25,7 @@
     --stt-color-5: #0891b2;
     --stt-color-6: #db2777;
     --stt-color-7: #65a30d;
+    --stt-stop-color: #dc2626;
 }
 
 /* Dark Theme */
@@ -54,6 +55,7 @@
     --stt-color-5: #06b6d4;
     --stt-color-6: #ec4899;
     --stt-color-7: #84cc16;
+    --stt-stop-color: #ef4444;
 }
 
 .mv3-widget {
@@ -376,63 +378,38 @@
 }
 
 .stt-play-btn {
-    background: var(--stt-surface);
-    color: var(--stt-text);
-    border: 1.5px solid var(--stt-border);
-    border-radius: 10px;
+    background: transparent;
+    border: none;
+    border-radius: 12px;
     padding: 10px;
     cursor: pointer;
-    font-size: 16px;
-    font-weight: 600;
     transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    letter-spacing: -0.2px;
-    box-shadow: 0 1px 3px var(--stt-shadow-sm);
-    width: 40px;
-    height: 40px;
+    width: 56px;
+    height: 56px;
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
-.stt-play-btn svg {
-    width: 14px;
-    height: 14px;
+.stt-play-btn > div {
     transition: transform 0.2s ease;
 }
 
-.stt-play-btn:hover:not([disabled]) svg {
-    transform: scale(1.1);
+.stt-play-btn:hover:not([disabled]) > div {
+    transform: scale(1.05);
 }
 
 .stt-play-btn:hover:not([disabled]) {
-    background: var(--stt-surface-hover);
-    border-color: rgba(0, 0, 0, 0.15);
-    transform: translateY(-2px);
-    box-shadow: 0 4px 8px var(--stt-shadow-md);
+    transform: translateY(-1px);
 }
 
 .stt-play-btn:active:not([disabled]) {
     transform: translateY(0);
-    box-shadow: 0 1px 2px var(--stt-shadow-sm);
 }
 
 .stt-play-btn[disabled] { 
     opacity: 0.35; 
     cursor: not-allowed;
-}
-
-.stt-play-btn.primary { 
-    background: var(--stt-accent);
-    border-color: var(--stt-accent);
-    color: #ffffff;
-    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
-}
-
-.stt-play-btn.primary:hover:not([disabled]) {
-    background: var(--stt-accent-hover);
-    border-color: var(--stt-accent-hover);
-    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
-    transform: translateY(-2px);
 }
 
 /* Theme Toggle Button */
