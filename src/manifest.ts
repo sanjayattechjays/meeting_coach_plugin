@@ -13,8 +13,8 @@ const manifest = {
   host_permissions: [
     "https://meet.google.com/*",
     "https://streaming.assemblyai.com/*",
-    "http://localhost/*",
-    "ws://localhost/*",
+    "https://meeting-coach-transcription-backend-service-426503402177.asia-south1.run.app/*",
+    "wss://meeting-coach-transcription-backend-service-426503402177.asia-south1.run.app/*",
   ],
 };
 

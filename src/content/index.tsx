@@ -302,7 +302,7 @@ function useAssemblyAIRealtime() {
 			params.append(`speaker_${idx + 1}`, participant.label);
 		});
 		
-		const url = `ws://localhost:8080/ws/stream?${params.toString()}`;
+		const url = `wss://meeting-coach-transcription-backend-service-426503402177.asia-south1.run.app/ws/stream?${params.toString()}`;
 		console.log(`[STT] Connecting with ${channelCount} channels:`, participants.map(p => p.label));
 		const ws = new WebSocket(url);
 		wsRef.current = ws;
